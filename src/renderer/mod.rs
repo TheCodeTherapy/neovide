@@ -5,6 +5,7 @@ pub mod fonts;
 pub mod grid_renderer;
 pub mod opengl;
 pub mod profiler;
+pub mod shader_manager;
 mod rendered_layer;
 mod rendered_window;
 mod vsync;
@@ -60,6 +61,8 @@ pub use fonts::caching_shaper::CachingShaper;
 pub use grid_renderer::GridRenderer;
 pub use rendered_window::{LineFragment, RenderedWindow, WindowDrawCommand, WindowDrawDetails};
 
+use shader_manager::ShaderManager;
+
 pub use vsync::VSync;
 
 use self::fonts::font_options::FontOptions;
@@ -103,6 +106,8 @@ pub struct RendererSettings {
     text_gamma: f32,
     text_contrast: f32,
     experimental_layer_grouping: bool,
+    shader_background_enabled: bool,
+    shader_continuous_update: bool,
 }
 
 impl Default for RendererSettings {
@@ -125,6 +130,8 @@ impl Default for RendererSettings {
             text_gamma: 0.0,
             text_contrast: 0.5,
             experimental_layer_grouping: false,
+            shader_background_enabled: true,
+            shader_continuous_update: true,
         }
     }
 }
@@ -161,6 +168,8 @@ pub struct Renderer {
     pub os_scale_factor: f64,
     pub user_scale_factor: f64,
 
+    shader_manager: ShaderManager,
+    mouse_position: (f32, f32),
     settings: Arc<Settings>,
 }
 
@@ -186,6 +195,7 @@ impl Renderer {
         let window_regions = Vec::new();
 
         let profiler = profiler::Profiler::new(12.0, settings.clone());
+        let shader_manager = ShaderManager::new(settings.clone());
 
         Renderer {
             rendered_windows,
@@ -196,12 +206,22 @@ impl Renderer {
             profiler,
             os_scale_factor,
             user_scale_factor,
+            shader_manager,
+            mouse_position: (0.0, 0.0),
             settings,
         }
     }
 
     pub fn handle_event(&mut self, event: &WindowEvent) {
         self.cursor_renderer.handle_event(event);
+
+        // Track mouse position for shader uniforms
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse_position = (position.x as f32, position.y as f32);
+            }
+            _ => {}
+        }
     }
 
     pub fn font_names(&self) -> Vec<String> {
@@ -209,7 +229,14 @@ impl Renderer {
     }
 
     pub fn prepare_frame(&mut self) -> ShouldRender {
-        self.cursor_renderer.prepare_frame()
+        let mut should_render = self.cursor_renderer.prepare_frame();
+
+        // If shader continuous update is enabled, we need to render continuously
+        if self.shader_manager.should_render_continuously() {
+            should_render.update(ShouldRender::Immediately);
+        }
+
+        should_render
     }
 
     pub fn draw_frame(&mut self, root_canvas: &Canvas, dt: f32) {
@@ -227,7 +254,16 @@ impl Renderer {
             .settings
             .get::<RendererSettings>()
             .experimental_layer_grouping;
-        root_canvas.clear(default_background);
+
+        // Draw shader background if enabled, otherwise use default clear
+        let cursor_pos = self.cursor_renderer.get_destination();
+        self.shader_manager.render_background(
+            root_canvas,
+            default_background,
+            Some((cursor_pos.x, cursor_pos.y)),
+            Some(self.mouse_position)
+        );
+
         root_canvas.save();
         root_canvas.reset_matrix();
 
@@ -325,6 +361,16 @@ impl Renderer {
             .collect();
         self.cursor_renderer
             .draw(&mut self.grid_renderer, root_canvas);
+
+        // Draw shader overlay effect if enabled
+        let renderer_settings = self.settings.get::<RendererSettings>();
+        if renderer_settings.shader_background_enabled && self.shader_manager.has_background_shader() {
+            // Draw shader as overlay on top of all content
+            if let Some(root_window) = self.rendered_windows.get(&1) {
+                let bounds = to_skia_rect(&root_window.pixel_region(grid_scale));
+                self.shader_manager.draw_shader_background(root_canvas, bounds);
+            }
+        }
 
         self.profiler.draw(root_canvas, dt);
 

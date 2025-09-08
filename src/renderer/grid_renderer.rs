@@ -146,17 +146,27 @@ impl GridRenderer {
 
         let mut paint = Paint::default();
         paint.set_anti_alias(false);
-        paint.set_blend_mode(BlendMode::Src);
+
+        // Check if shader background is enabled - if so, use different blend mode
+        let renderer_settings = self.settings.get::<RendererSettings>();
+        let is_default_background = style_background == self.get_default_background_color();
 
         if debug {
             let random_hsv: HSV = (rand::random::<f32>() * 360.0, 0.3, 0.3).into();
             let random_color = random_hsv.to_color(255);
             paint.set_color(random_color);
+            paint.set_blend_mode(BlendMode::Src);
+        } else if renderer_settings.shader_background_enabled && is_default_background {
+            // Use SrcOver to blend with shader background instead of replacing it
+            paint.set_blend_mode(BlendMode::SrcOver);
+            // Make default background more transparent to show shader
+            let transparent_style_background = style_background.with_a(128); // 50% alpha
+            paint.set_color(transparent_style_background);
         } else {
+            paint.set_blend_mode(BlendMode::Src);
             paint.set_color(style_background);
         }
 
-        let is_default_background = style_background == self.get_default_background_color();
         let normal_opacity = self.settings.get::<WindowSettings>().normal_opacity;
 
         let alpha = if normal_opacity < 1.0 && is_default_background {
